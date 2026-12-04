@@ -291,5 +291,99 @@ class TestSuperFactory(unittest.TestCase):
             resolve_protocol_dispatch(standalone)
 
 
+DEDUP_DEMO_MODULE = "ccai.factories.ccaidedupdemofactory"
+
+DEDUP_DEMO_SOURCE = """
+from ccai.extension.factory.factoryextension import FactoryExtension
+
+class DedupDemoFactory(FactoryExtension):
+    PRECEDENCE = 0
+    factory_protocol_name = 'dedup-demo'
+"""
+
+
+class TestFactoryDiscoveryDeduplication(unittest.TestCase):
+    """
+        Factory discovery registers each factory module (and class) once, whatever the
+        spelling of the sys.path entry and whether the module is also passed explicitly,
+        and scans in sys.path order (MYT-715).
+    """
+
+    def setUp(self):
+        """Create a 'ccai/factories' folder holding a demo factory module."""
+        self._prev_dont_write_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        self._tmpdir = tempfile.TemporaryDirectory()
+        factories_dir = os.path.join(self._tmpdir.name, "ccai", "factories")
+        os.makedirs(factories_dir)
+        with open(os.path.join(factories_dir, "ccaidedupdemofactory.py"), "w") as mf:
+            mf.write(DEDUP_DEMO_SOURCE)
+        self._orig_sys_path = list(sys.path)
+
+    def tearDown(self):
+        """Restore sys.path and remove the demo module."""
+        sys.path[:] = self._orig_sys_path
+        sys.modules.pop(DEDUP_DEMO_MODULE, None)
+        sys.modules.pop("ccai.factories.ccaidedupotherfactory", None)
+        sys.dont_write_bytecode = self._prev_dont_write_bytecode
+        self._tmpdir.cleanup()
+
+    def _demo_registrations(self, sfactory):
+        count = len([ft for ft in sfactory.extension_factories if ft.__name__ == "DedupDemoFactory"])
+        return count
+
+    def test_same_dir_two_spellings_scanned_once(self):
+        sys.path.insert(0, self._tmpdir.name)
+        sys.path.insert(0, self._tmpdir.name + os.sep)
+
+        modules = scan_ccai_factories_namespace()
+        self.assertEqual(modules.count(DEDUP_DEMO_MODULE), 1, msg=repr(modules))
+
+    def test_same_dir_two_spellings_registers_factory_once(self):
+        sys.path.insert(0, self._tmpdir.name)
+        sys.path.insert(0, self._tmpdir.name + os.sep)
+
+        sfactory = SuperFactory([])
+        self.assertEqual(self._demo_registrations(sfactory), 1)
+
+    def test_explicit_module_already_discovered_listed_once(self):
+        sys.path.insert(0, self._tmpdir.name)
+
+        sfactory = SuperFactory([DEDUP_DEMO_MODULE])
+        self.assertEqual(sfactory.factory_modules.count(DEDUP_DEMO_MODULE), 1)
+
+    def test_explicit_module_already_discovered_registers_once(self):
+        sys.path.insert(0, self._tmpdir.name)
+
+        sfactory = SuperFactory([DEDUP_DEMO_MODULE])
+        self.assertEqual(self._demo_registrations(sfactory), 1)
+
+    def test_scan_follows_sys_path_order(self):
+        with tempfile.TemporaryDirectory() as other_dir:
+            other_factories = os.path.join(other_dir, "ccai", "factories")
+            os.makedirs(other_factories)
+            with open(os.path.join(other_factories, "ccaidedupotherfactory.py"), "w") as mf:
+                mf.write("")
+
+            sys.path.insert(0, other_dir)
+            sys.path.insert(0, self._tmpdir.name)
+            first = scan_ccai_factories_namespace()
+
+            sys.path[:] = self._orig_sys_path
+            sys.path.insert(0, self._tmpdir.name)
+            sys.path.insert(0, other_dir)
+            second = scan_ccai_factories_namespace()
+
+        first_order = [m for m in first if m in (DEDUP_DEMO_MODULE, "ccai.factories.ccaidedupotherfactory")]
+        second_order = [m for m in second if m in (DEDUP_DEMO_MODULE, "ccai.factories.ccaidedupotherfactory")]
+        self.assertEqual(
+            (first_order, second_order),
+            (
+                [DEDUP_DEMO_MODULE, "ccai.factories.ccaidedupotherfactory"],
+                ["ccai.factories.ccaidedupotherfactory", DEDUP_DEMO_MODULE],
+            ),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
