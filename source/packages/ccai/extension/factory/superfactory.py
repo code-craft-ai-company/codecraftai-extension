@@ -68,8 +68,17 @@ def load_and_set_factoryextension_types(module_name: str) -> List[FactoryExtensi
 
 
 def scan_ccai_factories_namespace() -> List[str]:
+    """
+        Scans the 'ccai/factories' folder under each ``sys.path`` entry (in ``sys.path``
+        order, followed by the packages root of this distribution) for factory modules.
 
-    search_paths = set([p for p in sys.path])
+        Each directory is scanned once, however it is spelled in ``sys.path`` (trailing
+        separator, relative path, symlink), and each module name is listed once.  The
+        result is in ``sys.path`` order, so factories with equal ``PRECEDENCE`` keep a
+        deterministic order (see :class:`SuperFactory`).
+
+        :returns: The ordered list of ``ccai.factories.*`` module names found.
+    """
 
     # __file__ == .../source/packages/ccai/extension/factory/superfactory.py.
     # Four dirname() calls climb to the packages root (.../source/packages), which
@@ -77,7 +86,17 @@ def scan_ccai_factories_namespace() -> List[str]:
     # the 'ccai/factories' join below. (The prior three-call version yielded
     # .../source/packages/ccai and produced a never-existing 'ccai/ccai/factories'.)
     packages_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-    search_paths.add(packages_root)
+
+    search_paths = []
+    seen_dirs = set()
+    for path_entry in list(sys.path) + [packages_root]:
+        # An empty sys.path entry means the current working directory.
+        if not path_entry:
+            path_entry = os.getcwd()
+        norm_dir = os.path.normcase(os.path.realpath(path_entry))
+        if norm_dir not in seen_dirs:
+            seen_dirs.add(norm_dir)
+            search_paths.append(norm_dir)
 
     modules_found = []
 
@@ -85,7 +104,9 @@ def scan_ccai_factories_namespace() -> List[str]:
         check_dir = os.path.join(dir_path, "ccai", "factories")
         if os.path.exists(check_dir) and os.path.isdir(check_dir):
             check_dir_modules = scan_for_descendant_modules(check_dir)
-            modules_found.extend(check_dir_modules)
+            for mod_name in check_dir_modules:
+                if mod_name not in modules_found:
+                    modules_found.append(mod_name)
 
     return modules_found
 
@@ -172,8 +193,10 @@ class SuperFactory:
         """
 
         self._factory_modules = scan_ccai_factories_namespace()
-        if len(factory_modules) > 0:
-            self._factory_modules.extend(factory_modules)
+        for factory_module in factory_modules:
+            # A module that discovery already found is loaded once, like add_factory_module.
+            if factory_module not in self._factory_modules:
+                self._factory_modules.append(factory_module)
 
         self._protocol_factories: List[Union[FactoryExtension, FactoryProtocolBase]] = []
 
@@ -182,6 +205,8 @@ class SuperFactory:
             for ftype in factory_types:
                 self._protocol_factories.append(ftype)
 
+        # The sort is stable: factories with equal PRECEDENCE keep the module order
+        # (discovered modules in sys.path order, then the explicit modules).
         self._protocol_factories.sort(key=attrgetter('PRECEDENCE'))
 
         return
